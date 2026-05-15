@@ -1,99 +1,96 @@
-import {App, Editor, MarkdownView, Modal, Notice, Plugin} from 'obsidian';
-import {DEFAULT_SETTINGS, MyPluginSettings, SampleSettingTab} from "./settings";
+import { Editor, MarkdownView, Plugin, TFile } from "obsidian";
 
-// Remember to rename these classes and interfaces!
-
-export default class MyPlugin extends Plugin {
-	settings: MyPluginSettings;
-
+export default class InlineBlockRef extends Plugin {
 	async onload() {
-		await this.loadSettings();
-
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
-
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
-
-		// This adds a simple command that can be triggered anywhere
 		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			}
-		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				editor.replaceSelection('Sample editor command');
-			}
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
+			id: "replace-block-refs",
+			name: "Replace block reference links with their text",
+			editorCallback: async (editor: Editor, view: MarkdownView) => {
+				const content = editor.getValue();
 
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
+				// Match [[Note#^blockid]] that can optionally have an alias like [[Note#^blockid|alias]]
+				const pattern = /\[\[([^\]#|]+)#\^([\w-]+)(?:\|[^\]]*)?\]\]/g;
+
+				// Collect all matches first, then resolve async
+				const matches: {
+					// The full matched string, e.g. [[Note#^blockid]] or [[Note#^blockid|alias]]
+					full: string;
+					// The note path part of the block reference, e.g. "Note" in [[Note#^blockid]]
+					notePath: string;
+					// The block id part of the block reference, e.g. "blockid" in [[Note#^blockid]]
+					blockId: string;
+				}[] = [];
+
+				let match;
+				while ((match = pattern.exec(content)) !== null) {
+					// Ignore matches that don't have both a note path or block id
+					if (!match[1] || !match[2]) continue;
+
+					matches.push({
+						full: match[0],
+						notePath: match[1],
+						blockId: match[2],
+					});
 				}
-				return false;
+
+				const replacements: Map<string, string> = new Map();
+
+				// Resolve all block texts
+				for (const { full, notePath, blockId } of matches) {
+					if (replacements.has(full)) continue; // already resolved
+
+					const file = this.app.metadataCache.getFirstLinkpathDest(
+						notePath,
+						view.file?.path ?? "",
+					);
+					if (!file || !(file instanceof TFile)) continue;
+
+					const fileContent = await this.app.vault.cachedRead(file);
+					const blockText = this.resolveBlock(fileContent, blockId);
+
+					if (blockText) {
+						// [[Note#^blockid]] → [[Note#^blockid|Clean text]]
+						replacements.set(
+							full,
+							`[[${notePath}#^${blockId}|${blockText}]]`,
+						);
+					}
+				}
+
+				if (replacements.size === 0) return;
+
+				// Apply all replacements at once to the document
+				let newContent = content;
+				for (const [from, to] of replacements) {
+					newContent = newContent.split(from).join(to);
+				}
+
+				editor.setValue(newContent);
+			},
+		});
+	}
+
+	resolveBlock(fileContent: string, blockId: string): string | null {
+		const lines = fileContent.split("\n");
+
+		for (const line of lines) {
+			if (line.trimEnd().endsWith(`^${blockId}`)) {
+				return this.clean(line);
 			}
-		});
+		}
 
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(document, 'click', (evt: MouseEvent) => {
-			new Notice("Click");
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000));
-
+		return null;
 	}
 
-	onunload() {
-	}
-
-	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData() as Partial<MyPluginSettings>);
-	}
-
-	async saveSettings() {
-		await this.saveData(this.settings);
-	}
-}
-
-class SampleModal extends Modal {
-	constructor(app: App) {
-		super(app);
-	}
-
-	onOpen() {
-		let {contentEl} = this;
-		contentEl.setText('Woah!');
-	}
-
-	onClose() {
-		const {contentEl} = this;
-		contentEl.empty();
+	clean(line: string): string {
+		return line
+			.replace(/\s*\^[\w-]+\s*$/, "") // remove block id
+			.replace(/^\s*-\s+\[.\]\s+/, "") // remove checkbox - [ ] or - [x]
+			.replace(/^\s*[-*]\s+/, "") // remove bullet -
+			.replace(/^\s*\d+[.)]\s+/, "") // remove numbered list 1.
+			.replace(/^\s*#{1,6}\s+/, "") // remove heading ##
+			.replace(/(\*\*|__)(.*?)\1/g, "$2") // remove bold
+			.replace(/(\*|_)(.*?)\1/g, "$2") // remove italic
+			.trim();
 	}
 }

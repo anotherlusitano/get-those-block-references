@@ -1,11 +1,11 @@
 {
-	"id": "sample-plugin",
-	"name": "Sample Plugin",
+	"id": "get-those-block-references",
+	"name": "Get Those Block References",
 	"version": "1.0.0",
 	"minAppVersion": "0.15.0",
-	"description": "Demonstrates some of the capabilities of the Obsidian API.",
-	"author": "Obsidian",
-	"authorUrl": "https://obsidian.md",
-	"fundingUrl": "https://obsidian.md/pricing",
+	"description": "Replaces block reference links with the actual text of the referenced block.",
+	"author": "João Ribeiro",
+	"authorUrl": "https://github.com/anotherlusitano",
+	"fundingUrl": "https://ko-fi.com/anotherlusitano",
 	"isDesktopOnly": false
 }
